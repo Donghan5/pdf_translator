@@ -224,19 +224,9 @@ def api_error():
 # =============================================================================
 
 @pytest.fixture(autouse=True)
-def reset_translate_globals():
-    """Reset translate._client and usage_tracker before each test."""
+def reset_globals():
+    """Forget the Groq client and the token usage of the previous test."""
+    import groq_client
     import translate
-    translate._client = None
+    groq_client.get_client.cache_clear()
     translate.usage_tracker = translate.UsageTracker()
-    yield
-    translate._client = None
-
-
-@pytest.fixture(autouse=True)
-def reset_rag_globals():
-    """Reset rag._client before each test."""
-    import rag
-    rag._client = None
-    yield
-    rag._client = None

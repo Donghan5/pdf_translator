@@ -2,4 +2,3 @@ groq
 nltk
 pdfplumber
 python-dotenv
-pyinstaller

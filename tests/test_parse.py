@@ -5,8 +5,8 @@ from unittest.mock import patch
 import pytest
 
 from parse import (
-    _estimate_tokens,
-    _generate_doc_id,
+    estimate_tokens,
+    generate_doc_id,
     extract_text_from_pdf,
     extract_text_from_txt,
     split_into_chunks,
@@ -14,38 +14,38 @@ from parse import (
 
 
 # =============================================================================
-# _estimate_tokens
+# estimate_tokens
 # =============================================================================
 
 class TestEstimateTokens:
     def test_empty_string(self):
-        assert _estimate_tokens("") == 0
+        assert estimate_tokens("") == 0
 
     def test_short_text(self):
-        result = _estimate_tokens("hello world")
+        result = estimate_tokens("hello world")
         assert result == int(2 / 0.75)
 
     def test_paragraph(self):
         text = "word " * 100
-        result = _estimate_tokens(text)
+        result = estimate_tokens(text)
         assert result == int(100 / 0.75)
 
 
 # =============================================================================
-# _generate_doc_id
+# generate_doc_id
 # =============================================================================
 
 class TestGenerateDocId:
     def test_format(self):
-        doc_id = _generate_doc_id("test.pdf")
+        doc_id = generate_doc_id("test.pdf")
         assert doc_id.startswith("doc_")
         assert len(doc_id) == 12  # "doc_" + 8 hex chars
 
     def test_deterministic(self):
-        assert _generate_doc_id("test.pdf") == _generate_doc_id("test.pdf")
+        assert generate_doc_id("test.pdf") == generate_doc_id("test.pdf")
 
     def test_different_files_different_ids(self):
-        assert _generate_doc_id("a.pdf") != _generate_doc_id("b.pdf")
+        assert generate_doc_id("a.pdf") != generate_doc_id("b.pdf")
 
 
 # =============================================================================
@@ -121,6 +121,17 @@ class TestSplitIntoChunks:
             chunks = split_into_chunks(sample_pages, filename="test.pdf")
         for chunk in chunks:
             assert chunk["total_chunks"] == len(chunks)
+
+    @pytest.mark.parametrize("overlap", [0, 2])
+    def test_long_sentences_do_not_loop(self, overlap):
+        """Overlap that leaves no room for the next sentence is dropped."""
+        text = " ".join(f"Sentence {n} has {'many ' * 30}words." for n in range(5))
+        with patch("parse.CHUNK_TOKEN_SIZE", 60), \
+             patch("parse.CHUNK_OVERLAP_SENTENCES", overlap):
+            chunks = split_into_chunks([{"page": 1, "text": text}], filename="test.pdf")
+        assert len(chunks) == 5
+        for number, chunk in enumerate(chunks):
+            assert chunk["original_text"].startswith(f"Sentence {number}")
 
     def test_all_pages_empty(self):
         pages = [

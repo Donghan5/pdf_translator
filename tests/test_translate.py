@@ -41,42 +41,10 @@ class TestUsageTracker:
         tracker.add_skip()
         assert tracker.skipped == 2
 
-    def test_print_summary(self, capsys):
+    def test_total_tokens(self):
         tracker = UsageTracker()
         tracker.add(100, 50)
-        tracker.print_summary()
-        output = capsys.readouterr().out
-        assert "100" in output
-        assert "50" in output
-
-
-# =============================================================================
-# _get_client
-# =============================================================================
-
-class TestGetClient:
-    def test_missing_key_raises(self):
-        with patch("config.GROQ_API_KEY", ""):
-            translate._client = None
-            with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
-                translate._get_client()
-
-    def test_creates_client(self):
-        with patch("config.GROQ_API_KEY", "test-key"), \
-             patch("translate.Groq") as mock_groq:
-            translate._client = None
-            client = translate._get_client()
-            mock_groq.assert_called_once_with(api_key="test-key")
-            assert client is mock_groq.return_value
-
-    def test_caches_client(self):
-        with patch("config.GROQ_API_KEY", "test-key"), \
-             patch("translate.Groq") as mock_groq:
-            translate._client = None
-            client1 = translate._get_client()
-            client2 = translate._get_client()
-            assert client1 is client2
-            mock_groq.assert_called_once()
+        assert tracker.total_tokens == 150
 
 
 # =============================================================================
@@ -89,7 +57,7 @@ class TestTranslateChunk:
         mock_client = MagicMock()
         mock_client.chat.completions.create.return_value = response
 
-        with patch("translate._get_client", return_value=mock_client):
+        with patch("groq_client.get_client", return_value=mock_client):
             text, in_tok, out_tok = translate_chunk("Hello", 1, 1)
         assert text == "Translated!"
         assert in_tok == 100
@@ -102,7 +70,7 @@ class TestTranslateChunk:
             mock_groq_response("Recovered", 80, 40),
         ]
 
-        with patch("translate._get_client", return_value=mock_client), \
+        with patch("groq_client.get_client", return_value=mock_client), \
              patch("time.sleep"):
             text, in_tok, out_tok = translate_chunk("Hello", 1, 1)
         assert text == "Recovered"
@@ -114,7 +82,7 @@ class TestTranslateChunk:
             mock_groq_response("Recovered", 80, 40),
         ]
 
-        with patch("translate._get_client", return_value=mock_client), \
+        with patch("groq_client.get_client", return_value=mock_client), \
              patch("time.sleep"):
             text, in_tok, out_tok = translate_chunk("Hello", 1, 1)
         assert text == "Recovered"
@@ -123,7 +91,7 @@ class TestTranslateChunk:
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = rate_limit_error()
 
-        with patch("translate._get_client", return_value=mock_client), \
+        with patch("groq_client.get_client", return_value=mock_client), \
              patch("time.sleep"):
             text, in_tok, out_tok = translate_chunk("Hello", 1, 1)
         assert text is None
@@ -136,7 +104,7 @@ class TestTranslateChunk:
         mock_client = MagicMock()
         mock_client.chat.completions.create.return_value = response
 
-        with patch("translate._get_client", return_value=mock_client):
+        with patch("groq_client.get_client", return_value=mock_client):
             translate_chunk("Hi", 1, 1)
         call_kwargs = mock_client.chat.completions.create.call_args.kwargs
         assert call_kwargs["max_tokens"] >= 256
@@ -155,7 +123,7 @@ class TestTranslateText:
         mock_client = MagicMock()
         mock_client.chat.completions.create.return_value = response
 
-        with patch("translate._get_client", return_value=mock_client), \
+        with patch("groq_client.get_client", return_value=mock_client), \
              patch("time.sleep"):
             results = translate_text(sample_chunks)
         assert len(results) == 2
@@ -171,7 +139,7 @@ class TestTranslateText:
             rate_limit_error(),
         ]
 
-        with patch("translate._get_client", return_value=mock_client), \
+        with patch("groq_client.get_client", return_value=mock_client), \
              patch("time.sleep"):
             results = translate_text(sample_chunks)
         assert len(results) == 1
@@ -182,7 +150,7 @@ class TestTranslateText:
         mock_client = MagicMock()
         mock_client.chat.completions.create.return_value = response
 
-        with patch("translate._get_client", return_value=mock_client), \
+        with patch("groq_client.get_client", return_value=mock_client), \
              patch("time.sleep") as mock_sleep:
             translate_text(sample_chunks)
         # Sleep called once between chunks (not before first)
@@ -196,7 +164,7 @@ class TestTranslateText:
         mock_client.chat.completions.create.return_value = response
         callback = MagicMock()
 
-        with patch("translate._get_client", return_value=mock_client), \
+        with patch("groq_client.get_client", return_value=mock_client), \
              patch("time.sleep"):
             translate_text(sample_chunks, on_progress=callback)
         assert callback.call_count == 2

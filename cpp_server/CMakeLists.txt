@@ -15,9 +15,12 @@ FetchContent_MakeAvailable(json)
 
 add_executable(vectordb_server
     main.cpp
-    embedder.cpp
-    vector_db.cpp
     server.cpp
+    connection.cpp
+    request_handler.cpp
+    vector_db.cpp
+    embedder.cpp
 )
 
 target_link_libraries(vectordb_server PRIVATE nlohmann_json::nlohmann_json)
+target_compile_options(vectordb_server PRIVATE -Wall -Wextra)

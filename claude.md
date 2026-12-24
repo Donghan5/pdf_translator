@@ -49,6 +49,7 @@ PDF_Translator_App/
 ├── main.py                    # CLI entry point
 ├── config.py                  # Environment variables and constants
 ├── parse.py                   # PDF/TXT parsing and chunking
+├── groq_client.py             # Shared Groq client
 ├── translate.py               # Groq API translation logic
 ├── rag.py                     # RAG QA logic
 ├── client.py                  # Python client for C++ server communication
@@ -60,7 +61,9 @@ PDF_Translator_App/
 │   ├── main.cpp
 │   ├── vector_db.hpp/.cpp     # VectorDB implementation
 │   ├── embedder.hpp/.cpp      # Text embedding
-│   ├── server.hpp/.cpp        # IPC socket server
+│   ├── server.hpp/.cpp        # Accepts connections
+│   ├── connection.hpp/.cpp    # Message framing over the socket
+│   ├── request_handler.hpp/.cpp  # "store" and "search" actions
 │   └── CMakeLists.txt
 │
 ├── input/                     # Source files to translate
@@ -332,6 +335,7 @@ Is it a single-file edit under 50 lines?
 main.py
 config.py
 parse.py
+groq_client.py
 translate.py
 rag.py
 client.py
@@ -349,6 +353,10 @@ cpp_server/embedder.hpp
 cpp_server/embedder.cpp
 cpp_server/server.hpp
 cpp_server/server.cpp
+cpp_server/connection.hpp
+cpp_server/connection.cpp
+cpp_server/request_handler.hpp
+cpp_server/request_handler.cpp
 cpp_server/CMakeLists.txt
 ```
 

@@ -5,7 +5,17 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
-from main import ok, err, warn, format_time, discover_files, select_language, configure_languages
+from main import (
+    configure_languages,
+    discover_files,
+    err,
+    format_time,
+    main,
+    ok,
+    select_language,
+    warn,
+)
+from parse import generate_doc_id
 
 
 # =============================================================================
@@ -129,3 +139,31 @@ class TestConfigureLanguages:
         with patch("builtins.input", side_effect=["en", "ko"]):
             result = configure_languages()
         assert result is True
+
+
+# =============================================================================
+# main
+# =============================================================================
+
+class TestMain:
+    def test_translates_and_answers_questions(self, tmp_path, capsys):
+        for name in ("a.txt", "b.txt"):
+            (tmp_path / name).write_text("text")
+        answers = ["", "", "y", "y", "9", "2"]
+        with patch("main.INPUT_DIR", tmp_path), patch("main.ensure_directories"), \
+             patch("main.CppClient") as client, patch("main.process_txt", return_value=True), \
+             patch("main.rag_loop") as rag_loop, patch("builtins.input", side_effect=answers):
+            main()
+        rag_loop.assert_called_once_with(generate_doc_id("b.txt"), "b.txt", client.return_value)
+        assert "Successful: 2" in capsys.readouterr().out
+
+    def test_works_without_server(self, tmp_path, capsys):
+        (tmp_path / "a.txt").write_text("text")
+        with patch("main.INPUT_DIR", tmp_path), patch("main.ensure_directories"), \
+             patch("main.CppClient") as client, patch("main.rag_loop") as rag_loop, \
+             patch("main.process_txt", return_value=False), \
+             patch("builtins.input", side_effect=["", "", ""]):
+            client.return_value.is_alive.return_value = False
+            main()
+        rag_loop.assert_not_called()
+        assert "Failed: 1" in capsys.readouterr().out

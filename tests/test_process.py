@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch, call
 
 import pytest
 
-from process import FileStats, _store_chunks, _run_pipeline, process_pdf, process_txt
+from process import FileStats, _store_originals, _run_pipeline, process_pdf, process_txt
 
 
 # =============================================================================
@@ -30,18 +30,18 @@ class TestFileStats:
 
 
 # =============================================================================
-# _store_chunks
+# _store_originals
 # =============================================================================
 
-class TestStoreChunks:
+class TestStoreOriginals:
     def test_none_client(self, sample_chunks):
         stats = FileStats("test.pdf")
-        _store_chunks(None, sample_chunks, stats)
+        _store_originals(None, sample_chunks, stats)
         assert stats.chunks_stored == 0
 
     def test_success(self, sample_chunks, mock_cpp_client):
         stats = FileStats("test.pdf")
-        _store_chunks(mock_cpp_client, sample_chunks, stats)
+        _store_originals(mock_cpp_client, sample_chunks, stats)
         assert stats.chunks_stored == 2
         assert mock_cpp_client.store_chunk.call_count == 2
 
@@ -52,7 +52,7 @@ class TestStoreChunks:
             RuntimeError("connection lost"),
         ]
         stats = FileStats("test.pdf")
-        _store_chunks(client, sample_chunks, stats)
+        _store_originals(client, sample_chunks, stats)
         assert stats.chunks_stored == 1
         assert stats.chunks_store_failed == 1
 
@@ -64,13 +64,13 @@ class TestStoreChunks:
 class TestRunPipeline:
     def test_empty_content(self, tmp_dirs):
         pages = [{"page": 1, "text": ""}]
-        result = _run_pipeline(pages, "test.pdf", Path("test.pdf"), None)
+        result = _run_pipeline(pages, Path("test.pdf"), None)
         assert result is False
 
     def test_no_chunks(self, tmp_dirs, sample_pages):
         """When all pages are too short, no chunks are created."""
         short_pages = [{"page": 1, "text": "Short."}]
-        result = _run_pipeline(short_pages, "test.pdf", Path("test.pdf"), None)
+        result = _run_pipeline(short_pages, Path("test.pdf"), None)
         assert result is False
 
     def test_no_translations(self, tmp_dirs, sample_pages):
@@ -80,7 +80,7 @@ class TestRunPipeline:
                 "total_chunks": 1, "char_count": 50, "original_text": "Hello",
             }]), \
              patch("process.translate_text", return_value=[]):
-            result = _run_pipeline(sample_pages, "test.pdf", Path("test.pdf"), None)
+            result = _run_pipeline(sample_pages, Path("test.pdf"), None)
         assert result is False
 
     def test_success(self, tmp_dirs, sample_pages):
@@ -97,7 +97,7 @@ class TestRunPipeline:
 
         with patch("process.split_into_chunks", return_value=[chunk]), \
              patch("process.translate_text", return_value=[(translated_chunk, "Bonjour")]):
-            result = _run_pipeline(sample_pages, "test.pdf", src_file, None)
+            result = _run_pipeline(sample_pages, src_file, None)
         assert result is True
 
     def test_output_content(self, tmp_dirs, sample_pages):
@@ -111,7 +111,7 @@ class TestRunPipeline:
 
         with patch("process.split_into_chunks", return_value=[chunk]), \
              patch("process.translate_text", return_value=[(chunk, "Bonjour")]):
-            _run_pipeline(sample_pages, "test.pdf", src_file, None)
+            _run_pipeline(sample_pages, src_file, None)
 
         output_file = tmp_dirs["output"] / "test_translated.txt"
         assert output_file.exists()
@@ -129,7 +129,7 @@ class TestRunPipeline:
 
         with patch("process.split_into_chunks", return_value=[chunk]), \
              patch("process.translate_text", return_value=[(chunk, "Bonjour")]):
-            _run_pipeline(sample_pages, "test.pdf", src_file, None)
+            _run_pipeline(sample_pages, src_file, None)
 
         assert not src_file.exists()
         assert (tmp_dirs["processed"] / "test.pdf").exists()
@@ -145,9 +145,9 @@ class TestRunPipeline:
 
         with patch("process.split_into_chunks", return_value=[chunk]), \
              patch("process.translate_text", return_value=[(chunk, "OK")]), \
-             patch("process._store_chunks") as mock_store, \
-             patch("process._update_translated") as mock_update:
-            _run_pipeline(sample_pages, "test.pdf", src_file, None)
+             patch("process._store_originals") as mock_store, \
+             patch("process._add_translations") as mock_update:
+            _run_pipeline(sample_pages, src_file, None)
         mock_store.assert_called_once_with(None, [chunk], pytest.approx(mock_store.call_args.args[2], abs=1))
 
     def test_progress_forwarding(self, tmp_dirs, sample_pages):
@@ -162,7 +162,7 @@ class TestRunPipeline:
 
         with patch("process.split_into_chunks", return_value=[chunk]), \
              patch("process.translate_text", return_value=[(chunk, "OK")]) as mock_translate:
-            _run_pipeline(sample_pages, "test.pdf", src_file, None, on_progress=callback)
+            _run_pipeline(sample_pages, src_file, None, on_progress=callback)
         # Verify on_progress was passed through to translate_text
         mock_translate.assert_called_once()
         assert mock_translate.call_args.kwargs.get("on_progress") is callback

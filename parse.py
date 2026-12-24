@@ -1,189 +1,141 @@
-import hashlib
+"""Read PDF and text files and split them into chunks for translation."""
 
-import pdfplumber
+import hashlib
 from pathlib import Path
 
 import nltk
+import pdfplumber
 from nltk.tokenize import sent_tokenize
 
-from config import CHUNK_TOKEN_SIZE, CHUNK_OVERLAP_SENTENCES
+from config import CHUNK_OVERLAP_SENTENCES, CHUNK_TOKEN_SIZE
 
-# Ensure NLTK sentence tokenizer data is available
+# Pages with less text are treated as empty: usually scans or images.
+MIN_PAGE_CHARS = 50
+
 try:
     nltk.data.find("tokenizers/punkt_tab")
 except LookupError:
     nltk.download("punkt_tab", quiet=True)
 
 
-# =============================================================================
-# PDF Text Extraction
-# =============================================================================
 def extract_text_from_pdf(pdf_path: Path) -> list[dict]:
-    """
-    Extract text from PDF page by page using pdfplumber.
-    Returns list of {"page": int, "text": str} dicts for page tracking.
-    """
+    """Return one {"page": int, "text": str} per page."""
     print(f"\n   Extracting text from: {pdf_path.name}")
     pages = []
     pages_with_images = []
-    empty_pages = []
 
     with pdfplumber.open(pdf_path) as pdf:
-        total_pages = len(pdf.pages)
-        for i, page in enumerate(pdf.pages, 1):
-            text = page.extract_text() or ""
-            pages.append({"page": i, "text": text})
+        for number, page in enumerate(pdf.pages, 1):
+            pages.append({"page": number, "text": page.extract_text() or ""})
+            if page.images:
+                pages_with_images.append(number)
+            print(f"   Page {number}/{len(pdf.pages)} extracted")
 
-            images = page.images if hasattr(page, "images") else []
-            if images:
-                pages_with_images.append(i)
-
-            if len(text.strip()) < 50:
-                empty_pages.append(i)
-
-            print(f"   Page {i}/{total_pages} extracted")
-
+    empty_pages = [page["page"] for page in pages if _is_empty(page)]
     if pages_with_images:
         print(f"\n   Pages with images: {pages_with_images} (skipped, text only!)")
     if empty_pages:
         print(f"\n   Empty pages: {empty_pages} (may be image-based or scanned)")
-
-    total_chars = sum(len(p["text"]) for p in pages)
-    print(f"   Total characters extracted: {total_chars:,}")
+    print(f"   Total characters extracted: {sum(len(page['text']) for page in pages):,}")
     return pages
 
 
 def extract_text_from_txt(txt_path: Path) -> str:
-    """Read text from a .txt file."""
     print(f"\n   Reading text from: {txt_path.name}")
-    with open(txt_path, "r", encoding="utf-8") as f:
-        text = f.read()
+    text = txt_path.read_text(encoding="utf-8")
     print(f"   Total characters read: {len(text):,}")
     return text
 
 
-# =============================================================================
-# Helpers
-# =============================================================================
-def _estimate_tokens(text: str) -> int:
-    """Estimate token count using word-count heuristic (~1 token per 0.75 words)."""
-    return int(len(text.split()) / 0.75)
-
-
-def _generate_doc_id(filename: str) -> str:
-    """Generate a short doc ID from filename."""
+def generate_doc_id(filename: str) -> str:
+    """The same file name always gives the same ID, so a second run replaces the first."""
     return "doc_" + hashlib.md5(filename.encode()).hexdigest()[:8]
 
 
-# =============================================================================
-# Smart Chunking (Sentence-Boundary Aware)
-# =============================================================================
-def split_into_chunks(
-    pages: list[dict],
-    filename: str = "",
-) -> list[dict]:
+def estimate_tokens(text: str) -> int:
+    """About one token per 0.75 words."""
+    return int(len(text.split()) / 0.75)
+
+
+def split_into_chunks(pages: list[dict], filename: str = "") -> list[dict]:
     """
-    Split pages into sentence-boundary-aware chunks with metadata.
+    Split pages into chunks of about CHUNK_TOKEN_SIZE tokens (claude.md, section 4).
 
-    Algorithm:
-      1. Collect all sentences from non-empty pages, tagged with page numbers
-      2. Accumulate sentences until target token count (~1500 tokens)
-      3. Save chunk with metadata, carry 1-2 overlap sentences to next chunk
-      4. Never split mid-sentence
-
-    Args:
-        pages: List of {"page": int, "text": str} dicts.
-        filename: Source filename for metadata.
-
-    Returns:
-        List of chunk metadata dicts per claude.md Section 4.
+    Sentences are never cut, and each chunk repeats the last sentences of the
+    one before, so that the translation keeps its context.
     """
-    # 1. Collect sentences tagged with page numbers
-    tagged_sentences = []
-    for page_info in pages:
-        page_num = page_info["page"]
-        page_text = page_info["text"]
-
-        # Skip empty/image pages (< 50 chars)
-        if len(page_text.strip()) < 50:
-            continue
-
-        # Paragraph-first splitting, then sentence detection
-        paragraphs = page_text.split("\n\n")
-        for para in paragraphs:
-            para = para.strip()
-            if not para:
-                continue
-            sentences = sent_tokenize(para)
-            for sent in sentences:
-                sent = sent.strip()
-                if sent:
-                    tagged_sentences.append((sent, page_num))
-
-    if not tagged_sentences:
+    groups = _group_sentences(_sentences_with_pages(pages))
+    if not groups:
         print("   No text to chunk.")
         return []
 
-    # 2. Build chunks from sentences
-    doc_id = _generate_doc_id(filename)
-    chunks = []
-    current = []        # [(sentence, page_num), ...]
-    current_tokens = 0
-
-    i = 0
-    while i < len(tagged_sentences):
-        sent_text, page_num = tagged_sentences[i]
-        sent_tokens = _estimate_tokens(sent_text)
-
-        # If adding this sentence would exceed the target and we have content
-        if current_tokens + sent_tokens > CHUNK_TOKEN_SIZE and current:
-            # Save current chunk
-            chunk_text = " ".join(s for s, _ in current)
-            page_nums = [p for _, p in current]
-            chunks.append({
-                "chunk_id": f"{doc_id}_chunk_{len(chunks):04d}",
-                "doc_id": doc_id,
-                "filename": filename,
-                "page_start": min(page_nums),
-                "page_end": max(page_nums),
-                "chunk_index": len(chunks),
-                "total_chunks": 0,  # Updated after all chunks created
-                "char_count": len(chunk_text),
-                "original_text": chunk_text,
-            })
-
-            # Carry overlap sentences to next chunk
-            overlap_count = min(CHUNK_OVERLAP_SENTENCES, len(current))
-            overlap = current[-overlap_count:]
-            current = list(overlap)
-            current_tokens = sum(_estimate_tokens(s) for s, _ in current)
-            continue  # Re-check sentence i with fresh chunk
-
-        # Add sentence to current chunk (also handles single huge sentences)
-        current.append((sent_text, page_num))
-        current_tokens += sent_tokens
-        i += 1
-
-    # 3. Final chunk
-    if current:
-        chunk_text = " ".join(s for s, _ in current)
-        page_nums = [p for _, p in current]
-        chunks.append({
-            "chunk_id": f"{doc_id}_chunk_{len(chunks):04d}",
-            "doc_id": doc_id,
-            "filename": filename,
-            "page_start": min(page_nums),
-            "page_end": max(page_nums),
-            "chunk_index": len(chunks),
-            "total_chunks": 0,
-            "char_count": len(chunk_text),
-            "original_text": chunk_text,
-        })
-
-    # 4. Backfill total_chunks
-    total = len(chunks)
-    for chunk in chunks:
-        chunk["total_chunks"] = total
-
-    print(f"   Split into {total} chunks (sentence-boundary aware)")
+    chunks = [
+        _describe_chunk(group, filename, index, len(groups))
+        for index, group in enumerate(groups)
+    ]
+    print(f"   Split into {len(chunks)} chunks (sentence-boundary aware)")
     return chunks
+
+
+def _is_empty(page: dict) -> bool:
+    return len(page["text"].strip()) < MIN_PAGE_CHARS
+
+
+def _sentences_with_pages(pages: list[dict]) -> list[tuple[str, int]]:
+    """Split by paragraph first, then by sentence. Empty pages are left out."""
+    return [
+        (sentence.strip(), page["page"])
+        for page in pages
+        if not _is_empty(page)
+        for paragraph in page["text"].split("\n\n")
+        for sentence in sent_tokenize(paragraph.strip())
+        if sentence.strip()
+    ]
+
+
+def _count_tokens(sentences: list[tuple[str, int]]) -> int:
+    return sum(estimate_tokens(text) for text, _ in sentences)
+
+
+def _group_sentences(sentences: list[tuple[str, int]]) -> list[list[tuple[str, int]]]:
+    """Fill groups up to the token limit. Only a single longer sentence may exceed it."""
+    groups = []
+    current: list[tuple[str, int]] = []
+    for sentence in sentences:
+        if current and _count_tokens([*current, sentence]) > CHUNK_TOKEN_SIZE:
+            groups.append(current)
+            current = _overlap(current, sentence)
+        current = [*current, sentence]
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _overlap(
+    previous: list[tuple[str, int]], next_sentence: tuple[str, int]
+) -> list[tuple[str, int]]:
+    """The last sentences of a group, as many as fit together with the next sentence."""
+    first = max(len(previous) - CHUNK_OVERLAP_SENTENCES, 0)
+    overlap = previous[first:]
+    while overlap and _count_tokens([*overlap, next_sentence]) > CHUNK_TOKEN_SIZE:
+        overlap = overlap[1:]
+    return overlap
+
+
+def _describe_chunk(
+    sentences: list[tuple[str, int]], filename: str, index: int, total: int
+) -> dict:
+    doc_id = generate_doc_id(filename)
+    text = " ".join(sentence for sentence, _ in sentences)
+    page_numbers = [page for _, page in sentences]
+    return {
+        "chunk_id": f"{doc_id}_chunk_{index:04d}",
+        "doc_id": doc_id,
+        "filename": filename,
+        "page_start": min(page_numbers),
+        "page_end": max(page_numbers),
+        "chunk_index": index,
+        "total_chunks": total,
+        "char_count": len(text),
+        "original_text": text,
+    }

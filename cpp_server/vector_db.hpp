@@ -11,37 +11,26 @@ struct VectorEntry {
     std::string doc_id;
     std::string text;
     nlohmann::json metadata;
-    std::vector<float> embedding;
+    std::vector<float> embedding;  // length 1, see embed()
 };
 
 struct SearchResult {
-    std::string chunk_id;
+    const VectorEntry* entry;  // valid until the next store()
     float score;
-    std::string text;
-    nlohmann::json metadata;
 };
 
+// Keeps all entries in memory. They are lost when the server stops.
 class VectorDB {
 public:
-    // Insert or overwrite an entry by chunk_id.
-    void store(const std::string& chunk_id,
-               const std::string& doc_id,
-               const std::string& text,
-               const nlohmann::json& metadata,
-               const std::vector<float>& embedding);
+    // Adds an entry, or replaces the one with the same chunk_id.
+    void store(VectorEntry entry);
 
-    // Brute-force cosine similarity search.
-    // If doc_id_filter is non-empty, only search within that doc_id.
+    // Returns the top_k most similar entries, best first, of all documents or
+    // only of doc_id if it is not empty. Compares with every entry.
     std::vector<SearchResult> search(const std::vector<float>& query_embedding,
                                      int top_k,
-                                     const std::string& doc_id_filter = "") const;
+                                     const std::string& doc_id = "") const;
 
 private:
-    // Primary store: chunk_id -> entry
-    std::unordered_map<std::string, VectorEntry> entries_;
-
-    // Secondary index: doc_id -> [chunk_ids]
-    std::unordered_map<std::string, std::vector<std::string>> doc_index_;
-
-    static float dot_product(const std::vector<float>& a, const std::vector<float>& b);
+    std::unordered_map<std::string, VectorEntry> entries_;  // by chunk_id
 };

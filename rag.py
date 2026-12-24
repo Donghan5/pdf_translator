@@ -1,104 +1,36 @@
-"""
-RAG QA module — Flow 2: Retrieval-Augmented QA over stored documents.
-Milestone 6: Search VectorDB for relevant chunks, build context prompt, call Groq API.
-"""
+"""Answer questions about a stored document from its most similar chunks."""
 
-from groq import Groq, RateLimitError, APIError
+from groq import APIError
 
 import config
+import groq_client
 from client import CppClient
 
-# Reuse the lazy Groq client from translate.py
-_client: Groq | None = None
-
-
-def _get_client() -> Groq:
-    global _client
-    if _client is None:
-        if not config.GROQ_API_KEY:
-            raise RuntimeError(
-                "GROQ_API_KEY is not set. Add it to your .env file or environment."
-            )
-        _client = Groq(api_key=config.GROQ_API_KEY)
-    return _client
+MAX_ANSWER_TOKENS = 1024
 
 
 def ask_question(
-    query: str,
-    doc_id: str,
-    client: CppClient,
-    top_k: int = 5,
+    query: str, doc_id: str, client: CppClient, top_k: int = 5
 ) -> tuple[str, list[int]]:
-    """
-    Answer a question using RAG over a stored document.
-
-    Args:
-        query: The user's question.
-        doc_id: Document ID to search within.
-        client: Connected CppClient instance.
-        top_k: Number of chunks to retrieve.
-
-    Returns:
-        (answer_text, source_pages) tuple.
-        source_pages is a sorted list of unique page numbers cited.
-    """
-    # 1. Search VectorDB for relevant chunks
+    """Return the answer and the pages it is based on."""
     print("   Searching relevant chunks...")
-    results = client.search(query=query, top_k=top_k, doc_id=doc_id)
-
-    if not results:
+    chunks = client.search(query=query, top_k=top_k, doc_id=doc_id)
+    if not chunks:
         return "No relevant content found. Please rephrase your question.", []
 
-    # 2. Build context from retrieved chunks
-    context_parts = []
-    source_pages: set[int] = set()
-
-    for r in results:
-        text = r.get("text", "")
-        metadata = r.get("metadata", {})
-
-        # Prefer translated text if available
-        display_text = metadata.get("translated_text", text)
-        context_parts.append(display_text)
-
-        # Collect page numbers
-        page_start = metadata.get("page_start")
-        page_end = metadata.get("page_end")
-        if page_start is not None:
-            source_pages.add(int(page_start))
-        if page_end is not None:
-            source_pages.add(int(page_end))
-
-    context = "\n\n".join(context_parts)
-
-    # 3. Build RAG prompt (claude.md Section 5 template)
-    prompt = (
-        "Answer the question based only on the provided context.\n"
-        "If the answer is not in the context, say \"I don't know.\"\n\n"
-        f"Context:\n{context}\n\n"
-        f"Question: {query}"
-    )
-
-    # 4. Call Groq API with QA model
     print("   Generating answer...")
-    groq_client = _get_client()
-
     try:
-        response = groq_client.chat.completions.create(
-            model=config.GROQ_MODEL_QA,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0,
-            max_tokens=1024,
+        response = groq_client.ask(
+            config.GROQ_MODEL_QA, _build_prompt(query, chunks), MAX_ANSWER_TOKENS
         )
         answer = response.choices[0].message.content.strip()
-    except (RateLimitError, APIError) as e:
-        answer = f"API error: {e}"
-
-    return answer, sorted(source_pages)
+    except APIError as error:
+        answer = f"API error: {error}"
+    return answer, _source_pages(chunks)
 
 
 def rag_loop(doc_id: str, filename: str, client: CppClient):
-    """Interactive RAG QA loop for a document."""
+    """Ask for questions until the user quits."""
     print("\n" + "=" * 60)
     print("   RAG QA Mode")
     print(f"   Document: {filename}")
@@ -110,16 +42,43 @@ def rag_loop(doc_id: str, filename: str, client: CppClient):
             query = input("\n   Question: ").strip()
         except (EOFError, KeyboardInterrupt):
             break
-
-        if not query:
-            continue
         if query.lower() in ("q", "quit"):
             break
-
-        answer, pages = ask_question(query, doc_id, client)
-
-        print(f"\n   Answer:\n   {answer}")
-        if pages:
-            print(f"\n   Source pages: {', '.join(str(p) for p in pages)}")
+        if query:
+            _print_answer(query, doc_id, client)
 
     print("\n   Exiting RAG QA mode.")
+
+
+def _print_answer(query: str, doc_id: str, client: CppClient):
+    try:
+        answer, pages = ask_question(query, doc_id, client)
+    except (OSError, RuntimeError) as error:
+        print(f"\n   Search failed: {error}")
+        return
+    print(f"\n   Answer:\n   {answer}")
+    if pages:
+        print(f"\n   Source pages: {', '.join(map(str, pages))}")
+
+
+def _build_prompt(query: str, chunks: list[dict]) -> str:
+    """Use the translation of a chunk if there is one (claude.md, section 5)."""
+    context = "\n\n".join(
+        chunk.get("metadata", {}).get("translated_text", chunk.get("text", ""))
+        for chunk in chunks
+    )
+    return (
+        "Answer the question based only on the provided context.\n"
+        "If the answer is not in the context, say \"I don't know.\"\n\n"
+        f"Context:\n{context}\n\n"
+        f"Question: {query}"
+    )
+
+
+def _source_pages(chunks: list[dict]) -> list[int]:
+    pages = {
+        chunk.get("metadata", {}).get(key)
+        for chunk in chunks
+        for key in ("page_start", "page_end")
+    }
+    return sorted(int(page) for page in pages if page is not None)

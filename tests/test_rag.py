@@ -18,7 +18,7 @@ class TestAskQuestion:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = response
 
-        with patch("rag._get_client", return_value=mock_groq):
+        with patch("groq_client.get_client", return_value=mock_groq):
             answer, pages = ask_question("What?", "d1", mock_cpp_client)
         assert answer == "The answer is 42."
         assert 1 in pages
@@ -51,7 +51,7 @@ class TestAskQuestion:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = response
 
-        with patch("rag._get_client", return_value=mock_groq):
+        with patch("groq_client.get_client", return_value=mock_groq):
             answer, _ = ask_question("Q?", "d1", client)
 
         # Check that the prompt sent to Groq contains translated text
@@ -68,7 +68,7 @@ class TestAskQuestion:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = mock_groq_response("A", 50, 25)
 
-        with patch("rag._get_client", return_value=mock_groq):
+        with patch("groq_client.get_client", return_value=mock_groq):
             _, pages = ask_question("Q?", "d1", client)
         assert pages == [1, 2, 3, 5]
 
@@ -80,7 +80,7 @@ class TestAskQuestion:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.side_effect = api_error()
 
-        with patch("rag._get_client", return_value=mock_groq):
+        with patch("groq_client.get_client", return_value=mock_groq):
             answer, _ = ask_question("Q?", "d1", client)
         assert "API error" in answer
 
@@ -93,7 +93,7 @@ class TestAskQuestion:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = mock_groq_response("A", 50, 25)
 
-        with patch("rag._get_client", return_value=mock_groq):
+        with patch("groq_client.get_client", return_value=mock_groq):
             answer, pages = ask_question("Q?", "d1", client)
         assert pages == []
 
@@ -116,7 +116,7 @@ class TestRagLoop:
         mock_groq.chat.completions.create.return_value = mock_groq_response("Answer", 50, 25)
 
         with patch("builtins.input", side_effect=["What is this?", "q"]), \
-             patch("rag._get_client", return_value=mock_groq):
+             patch("groq_client.get_client", return_value=mock_groq):
             rag_loop("d1", "test.pdf", mock_cpp_client)
 
     def test_eof_exits(self, mock_cpp_client):

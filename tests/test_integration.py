@@ -21,7 +21,7 @@ class TestFullPdfPipeline:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = response
 
-        with patch("translate._get_client", return_value=mock_groq), \
+        with patch("groq_client.get_client", return_value=mock_groq), \
              patch("time.sleep"):
             result = process_pdf(dest, client=mock_cpp_client)
 
@@ -46,7 +46,7 @@ class TestFullTxtPipeline:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = response
 
-        with patch("translate._get_client", return_value=mock_groq), \
+        with patch("groq_client.get_client", return_value=mock_groq), \
              patch("time.sleep"):
             result = process_txt(txt_file, client=mock_cpp_client)
 
@@ -64,7 +64,7 @@ class TestPipelineWithoutVectorDB:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = response
 
-        with patch("translate._get_client", return_value=mock_groq), \
+        with patch("groq_client.get_client", return_value=mock_groq), \
              patch("time.sleep"):
             result = process_pdf(dest, client=None)
 
@@ -99,7 +99,7 @@ class TestRagFlow:
         mock_groq = MagicMock()
         mock_groq.chat.completions.create.return_value = response
 
-        with patch("rag._get_client", return_value=mock_groq):
+        with patch("groq_client.get_client", return_value=mock_groq):
             answer, pages = ask_question(
                 "What does the document discuss?",
                 "doc_abc12345",

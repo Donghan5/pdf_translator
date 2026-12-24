@@ -1,27 +1,31 @@
-"""
-Translation module — Groq API
-Milestone 2: Full Groq API integration with rate limiting and error handling.
-"""
+"""Translate chunks with the Groq API, with pauses and retries for its rate limit."""
 
 import time
-import logging
 
-from groq import Groq, RateLimitError, APIError
+from groq import APIError, RateLimitError
 
 import config
+import groq_client
+from parse import estimate_tokens
 
-logger = logging.getLogger(__name__)
+REQUEST_DELAY = 0.5  # seconds between two chunks
+MAX_RETRIES = 3
+BACKOFF_BASE = 1     # seconds, doubled after every failed attempt
+MIN_OUTPUT_TOKENS = 256
 
 
-# =============================================================================
-# Usage Tracking
-# =============================================================================
 class UsageTracker:
+    """Adds up tokens and chunks over all files of a run."""
+
     def __init__(self):
         self.total_input_tokens = 0
         self.total_output_tokens = 0
         self.translations = 0
         self.skipped = 0
+
+    @property
+    def total_tokens(self) -> int:
+        return self.total_input_tokens + self.total_output_tokens
 
     def add(self, input_tokens: int, output_tokens: int):
         self.total_input_tokens += input_tokens
@@ -31,40 +35,8 @@ class UsageTracker:
     def add_skip(self):
         self.skipped += 1
 
-    def print_summary(self):
-        total = self.total_input_tokens + self.total_output_tokens
-        print(f"\n   Usage Summary:")
-        print(f"      Input tokens:  {self.total_input_tokens:,}")
-        print(f"      Output tokens: {self.total_output_tokens:,}")
-        print(f"      Total tokens:  {total:,}")
-        print(f"      Translations:  {self.translations}")
-        if self.skipped:
-            print(f"      Skipped:       {self.skipped}")
-
 
 usage_tracker = UsageTracker()
-
-# Groq client (initialized lazily)
-_client: Groq | None = None
-
-
-def _get_client() -> Groq:
-    global _client
-    if _client is None:
-        if not config.GROQ_API_KEY:
-            raise RuntimeError(
-                "GROQ_API_KEY is not set. Add it to your .env file or environment."
-            )
-        _client = Groq(api_key=config.GROQ_API_KEY)
-    return _client
-
-
-# =============================================================================
-# Translation
-# =============================================================================
-REQUEST_DELAY = 0.5        # seconds between API calls
-MAX_RETRIES = 3
-BACKOFF_BASE = 1           # exponential backoff: 1s -> 2s -> 4s
 
 
 def translate_chunk(
@@ -74,61 +46,29 @@ def translate_chunk(
     source_lang: str | None = None,
     target_lang: str | None = None,
 ) -> tuple[str | None, int, int]:
-    """
-    Translate a single chunk via Groq API.
-
-    Returns:
-        (translated_text, input_tokens, output_tokens)
-        translated_text is None if all retries failed.
-    """
-    source = config.get_language_name(source_lang or config.SOURCE_LANG)
-    target = config.get_language_name(target_lang or config.TARGET_LANG)
-
-    prompt = (
-        f"Translate the following text from {source} to {target}.\n"
-        f"Output only the translated text, no explanations.\n\n"
-        f"Text:\n{chunk_text}"
+    """Return (translation, input tokens, output tokens), or (None, 0, 0) if all attempts fail."""
+    label = f"Chunk {chunk_num}/{total_chunks}"
+    prompt = _build_prompt(
+        chunk_text, source_lang or config.SOURCE_LANG, target_lang or config.TARGET_LANG
     )
+    max_tokens = max(int(estimate_tokens(chunk_text) * 1.5), MIN_OUTPUT_TOKENS)
 
-    # Dynamic max_tokens: input word count as rough token proxy * 1.5
-    estimated_input_tokens = int(len(chunk_text.split()) / 0.75)
-    max_tokens = int(estimated_input_tokens * 1.5)
-    max_tokens = max(max_tokens, 256)  # floor to avoid tiny limits
-
-    client = _get_client()
-
-    for attempt in range(MAX_RETRIES):
+    for attempt in range(1, MAX_RETRIES + 1):
         try:
-            response = client.chat.completions.create(
-                model=config.GROQ_MODEL_TRANSLATE,
-                messages=[{"role": "user", "content": prompt}],
-                temperature=0,
-                max_tokens=max_tokens,
-            )
+            response = groq_client.ask(config.GROQ_MODEL_TRANSLATE, prompt, max_tokens)
+        except APIError as error:
+            reason = "rate-limited" if isinstance(error, RateLimitError) else f"API error: {error}"
+            print(f"   {label} {reason} (attempt {attempt}/{MAX_RETRIES})")
+            if attempt < MAX_RETRIES:
+                time.sleep(BACKOFF_BASE * 2 ** (attempt - 1))
+            continue
 
-            translated = response.choices[0].message.content.strip()
-            input_tok = response.usage.prompt_tokens
-            output_tok = response.usage.completion_tokens
+        usage = response.usage
+        print(f"   {label} translated ({usage.prompt_tokens}+{usage.completion_tokens} tokens)")
+        translation = response.choices[0].message.content.strip()
+        return translation, usage.prompt_tokens, usage.completion_tokens
 
-            print(f"   Chunk {chunk_num}/{total_chunks} translated "
-                  f"({input_tok}+{output_tok} tokens)")
-            return translated, input_tok, output_tok
-
-        except RateLimitError:
-            wait = BACKOFF_BASE * (2 ** attempt)
-            print(f"   Chunk {chunk_num}/{total_chunks} rate-limited, "
-                  f"retrying in {wait}s... (attempt {attempt + 1}/{MAX_RETRIES})")
-            time.sleep(wait)
-
-        except APIError as e:
-            wait = BACKOFF_BASE * (2 ** attempt)
-            logger.warning("Groq API error on chunk %d: %s", chunk_num, e)
-            print(f"   Chunk {chunk_num}/{total_chunks} API error, "
-                  f"retrying in {wait}s... (attempt {attempt + 1}/{MAX_RETRIES})")
-            time.sleep(wait)
-
-    # All retries exhausted
-    print(f"   [SKIP] Chunk {chunk_num}/{total_chunks} failed after {MAX_RETRIES} retries")
+    print(f"   [SKIP] {label} failed after {MAX_RETRIES} attempts")
     return None, 0, 0
 
 
@@ -139,43 +79,36 @@ def translate_text(
     on_progress=None,
 ) -> list[tuple[dict, str]]:
     """
-    Translate metadata-enriched chunks via Groq API.
+    Return (chunk, translation) pairs. Chunks that cannot be translated are left out.
 
-    Args:
-        chunks: List of chunk metadata dicts from parse.split_into_chunks().
-        source_lang: Override source language code.
-        target_lang: Override target language code.
-        on_progress: Optional callback(current, total, skipped) called after each chunk.
-
-    Returns:
-        List of (chunk_metadata, translated_text) pairs.
-        Failed chunks are skipped (not included in output).
+    The translation is also saved in chunk["translated_text"].
+    on_progress(done, total, skipped) is called after every chunk.
     """
-    if not chunks:
-        return []
-
-    results: list[tuple[dict, str]] = []
-    skipped = 0
-
-    for i, chunk in enumerate(chunks, 1):
-        # Rate-limit delay (skip before first request)
-        if i > 1:
+    results = []
+    for number, chunk in enumerate(chunks, 1):
+        if number > 1:
             time.sleep(REQUEST_DELAY)
 
-        translated, in_tok, out_tok = translate_chunk(
-            chunk["original_text"], i, len(chunks),
-            source_lang=source_lang, target_lang=target_lang,
+        translation, input_tokens, output_tokens = translate_chunk(
+            chunk["original_text"], number, len(chunks), source_lang, target_lang
         )
-
-        if translated is not None:
-            usage_tracker.add(in_tok, out_tok)
-            chunk["translated_text"] = translated
-            results.append((chunk, translated))
-        else:
+        if translation is None:
             usage_tracker.add_skip()
-            skipped += 1
+        else:
+            usage_tracker.add(input_tokens, output_tokens)
+            chunk["translated_text"] = translation
+            results.append((chunk, translation))
 
         if on_progress:
-            on_progress(i, len(chunks), skipped)
-
+            on_progress(number, len(chunks), number - len(results))
     return results
+
+
+def _build_prompt(text: str, source_lang: str, target_lang: str) -> str:
+    source = config.get_language_name(source_lang)
+    target = config.get_language_name(target_lang)
+    return (
+        f"Translate the following text from {source} to {target}.\n"
+        f"Output only the translated text, no explanations.\n\n"
+        f"Text:\n{text}"
+    )

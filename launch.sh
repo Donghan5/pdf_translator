@@ -38,7 +38,7 @@ for candidate in python3 python; do
 done
 
 if [[ -z "$PYTHON" ]]; then
-    echo -e "${RED}Error: Python 3 not found. Please install Python 3.9+.${RESET}"
+    echo -e "${RED}Error: Python 3 not found. Please install Python 3.11+.${RESET}"
     exit 1
 fi
 
@@ -46,8 +46,8 @@ PY_VERSION=$("$PYTHON" -c 'import sys; print(f"{sys.version_info.major}.{sys.ver
 PY_MAJOR=$("$PYTHON" -c 'import sys; print(sys.version_info.major)')
 PY_MINOR=$("$PYTHON" -c 'import sys; print(sys.version_info.minor)')
 
-if [[ "$PY_MAJOR" -lt 3 ]] || [[ "$PY_MAJOR" -eq 3 && "$PY_MINOR" -lt 9 ]]; then
-    echo -e "${RED}Error: Python 3.9+ required (found $PY_VERSION).${RESET}"
+if [[ "$PY_MAJOR" -lt 3 ]] || [[ "$PY_MAJOR" -eq 3 && "$PY_MINOR" -lt 11 ]]; then
+    echo -e "${RED}Error: Python 3.11+ required (found $PY_VERSION).${RESET}"
     exit 1
 fi
 echo -e "${GREEN}Python $PY_VERSION found.${RESET}"
@@ -71,31 +71,17 @@ pip install --quiet --upgrade pip
 pip install --quiet -r "$PROJECT_DIR/requirements.txt"
 echo -e "${GREEN}Python dependencies ready.${RESET}"
 
-# Download NLTK data (needed for sentence tokenization)
-"$PYTHON" -c "import nltk; nltk.download('punkt_tab', quiet=True)" 2>/dev/null || true
-
 # -----------------------------------------------------------------------------
 # 4. Check .env file
 # -----------------------------------------------------------------------------
 if [[ ! -f "$PROJECT_DIR/.env" ]]; then
-    echo -e "${YELLOW}No .env file found. Creating template...${RESET}"
-    cat > "$PROJECT_DIR/.env" <<'ENVEOF'
-GROQ_API_KEY=
-GROQ_MODEL_TRANSLATE=llama-3.1-8b-instant
-GROQ_MODEL_QA=llama-3.3-70b-versatile
-CPP_SERVER_HOST=localhost
-CPP_SERVER_PORT=50051
-CHUNK_TOKEN_SIZE=1500
-CHUNK_OVERLAP_SENTENCES=2
-DEFAULT_SOURCE_LANG=en
-DEFAULT_TARGET_LANG=ko
-ENVEOF
-    echo -e "${RED}Please set your GROQ_API_KEY in $PROJECT_DIR/.env and re-run.${RESET}"
+    cp "$PROJECT_DIR/.env.example" "$PROJECT_DIR/.env"
+    echo -e "${RED}Created .env. Please set GROQ_API_KEY in it and re-run.${RESET}"
     exit 1
 fi
 
 # Validate GROQ_API_KEY is set
-GROQ_KEY=$(grep -E '^GROQ_API_KEY=' "$PROJECT_DIR/.env" | cut -d'=' -f2-)
+GROQ_KEY=$(grep -E '^GROQ_API_KEY=' "$PROJECT_DIR/.env" | cut -d'=' -f2- || true)
 if [[ -z "$GROQ_KEY" ]]; then
     echo -e "${RED}Error: GROQ_API_KEY is empty in .env. Please set it and re-run.${RESET}"
     exit 1
@@ -132,14 +118,14 @@ fi
 # -----------------------------------------------------------------------------
 # 6. Start C++ server in background
 # -----------------------------------------------------------------------------
-CPP_PORT=$(grep -E '^CPP_SERVER_PORT=' "$PROJECT_DIR/.env" | cut -d'=' -f2- || echo "50051")
+CPP_PORT=$(grep -E '^CPP_SERVER_PORT=' "$PROJECT_DIR/.env" | cut -d'=' -f2- || true)
 CPP_PORT="${CPP_PORT:-50051}"
 
 if lsof -i :"$CPP_PORT" &>/dev/null || ss -tlnp 2>/dev/null | grep -q ":${CPP_PORT} "; then
     echo -e "${GREEN}cpp_server already running on port $CPP_PORT.${RESET}"
 else
     echo -e "${YELLOW}Starting cpp_server on port $CPP_PORT...${RESET}"
-    "$CPP_SERVER_BIN" &
+    "$CPP_SERVER_BIN" --port "$CPP_PORT" &
     CPP_SERVER_PID=$!
     sleep 1
 
@@ -152,12 +138,7 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# 7. Create input directory
-# -----------------------------------------------------------------------------
-mkdir -p "$PROJECT_DIR/input"
-
-# -----------------------------------------------------------------------------
-# 8. Launch the translator
+# 7. Launch the translator
 # -----------------------------------------------------------------------------
 echo ""
 echo -e "${BOLD}Launching Easy PDF Translator...${RESET}"

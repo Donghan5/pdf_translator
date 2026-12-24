@@ -53,22 +53,6 @@ class TestIsAlive:
 
 
 # =============================================================================
-# connect
-# =============================================================================
-
-class TestConnect:
-    def test_alive_returns_true(self):
-        client = CppClient()
-        with patch.object(client, "is_alive", return_value=True):
-            assert client.connect() is True
-
-    def test_dead_returns_false(self):
-        client = CppClient()
-        with patch.object(client, "is_alive", return_value=False):
-            assert client.connect() is False
-
-
-# =============================================================================
 # store_chunk
 # =============================================================================
 
